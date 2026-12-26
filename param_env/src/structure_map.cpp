@@ -16,6 +16,7 @@
 #include <visualization_msgs/MarkerArray.h>
 
 #include <Eigen/Eigen>
+#include <filesystem>
 #include <iomanip>
 #include <iostream>
 #include <map_utils/geo_map.hpp>
@@ -170,7 +171,7 @@ int main(int argc, char** argv) {
   ros::NodeHandle nh("~");
 
   _all_map_cloud_pub =
-      nh.advertise<sensor_msgs::PointCloud2>("global_cloud", 1);
+      nh.advertise<sensor_msgs::PointCloud2>("global_cloud", 1, true);
 
   _res_sub = nh.subscribe("change_res", 10, resCallback);
   _gen_map_sub = nh.subscribe("change_map", 10, genMapCallback);
@@ -221,23 +222,36 @@ int main(int argc, char** argv) {
   nh.param("dyn/dt", dt, 10.0);
   nh.param("dyn/dyn_mode", dyn_mode, false);
 
-  if(!dyn_mode) readClearPos();
+  if (_clear_pos) readClearPos();
 
-  // origin mapsize resolution isrequired
-  ros::Rate loop_rate(dt);
-
-  if (opendir(_dataset_path.c_str()) == NULL) {
-    string cmd = "mkdir -p " + _dataset_path;
-    system(cmd.c_str());
+  if (_save_map) {
+    std::error_code error;
+    std::filesystem::create_directories(_dataset_path, error);
+    if (error) {
+      ROS_ERROR_STREAM("Cannot create dataset directory " << _dataset_path << ": " << error.message());
+      return 1;
+    }
+    if (_dataset_path.back() != '/') _dataset_path += '/';
   }
 
-  ros::Duration(1.0).sleep();
+  const bool periodic = dyn_mode || (_auto_gen && _samples_on_map > 1);
+  if (periodic && (!std::isfinite(dt) || dt <= 0)) {
+    ROS_ERROR("dyn/dt must be a positive update frequency");
+    return 1;
+  }
+  // Late subscribers receive the latched cloud. Keep the warmup for streaming.
+  if (periodic) ros::Duration(1.0).sleep();
   _struct_map_gen.initParams(_grid_mpa);
   _struct_map_gen.randomUniMapGen(_map_gen_pa, _seed, dyn_mode);  // generate the initial obs
   _num += 1;
   pubSensedPoints();
+  if (!periodic) {
+    ros::spin();
+    return 0;
+  }
+
+  ros::Rate loop_rate(dt);
   loop_rate.sleep();
-  param_env::StructMapGenerator temp;
 
   while (ros::ok()) {
     // random map gen
